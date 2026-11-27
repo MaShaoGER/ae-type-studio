@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AE 2026 高清字体选择面板 · 网页预览原型</title>
+  <!-- 非阻塞异步加载 Google Fonts 点缀字库，离线或国内网络受限环境 0ms 秒开不阻塞 -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,400;0,600;0,700;1,700&family=Silkscreen:wght@400;700&family=Syne:wght@400;600;700;800&family=UnifrakturMaguntia&family=ZCOOL+QingKe+HuangYou&display=swap"
+    rel="stylesheet"
+    media="print"
+    onload="this.media='all'"
+  />
+  <link rel="stylesheet" href="css/panel.css" />
+</head>
+<body class="mode-web">
+  <!-- 顶部：网页预览模拟器控制条（接入 AE CEP 环境时自动隐藏） -->
+  <header id="web-debug-bar" class="debug-bar">
+    <div class="debug-left">
+      <span class="debug-badge">AE 2026 · CEP 网页预览沙盒</span>
+      <div class="debug-divider"></div>
+      <div class="debug-group" role="group" aria-label="模拟面板宽度">
+        <span class="debug-label">面板宽度</span>
+        <button type="button" class="dbg-btn" data-width="320">窄栏 320px</button>
+        <button type="button" class="dbg-btn is-active" data-width="420">标准 420px</button>
+        <button type="button" class="dbg-btn" data-width="640">宽栏 640px</button>
+      </div>
+    </div>
+    <div class="debug-right">
+      <button type="button" id="btn-load-local-fonts" class="dbg-btn dbg-btn-accent" title="在 Chrome/Edge 本地服务下读取你电脑中已安装的真实字体">
+        ⚡ 读取本机真实字体
+      </button>
+      <button type="button" id="btn-toggle-stage" class="dbg-btn is-active" title="显隐右侧模拟 AE 合成画布">
+        ◫ 模拟合成窗
+      </button>
+    </div>
+  </header>
+
+  <!-- 主工作台 -->
+  <main class="workbench">
+    <!-- 左侧主区：AE CEP 字体面板本体 -->
+    <section id="cep-panel" class="cep-panel width-420" tabindex="0" aria-label="AE 2026 高清字体面板">
+      <!-- 1. 文案联动头部 -->
+      <div class="panel-header">
+        <div class="header-top-row">
+          <div class="panel-title-wrap">
+            <span class="panel-dot"></span>
+            <h1 class="panel-title">TYPE STUDIO</h1>
+            <span class="panel-count" id="font-count-badge">26 族</span>
+          </div>
+          <div class="header-toggles">
+            <button type="button" id="btn-sync-layer" class="toggle-chip is-active" title="点击右侧合成文字图层时自动同步其文案到预览框">
+              🔗 同步图层
+            </button>
+            <button type="button" id="btn-hover-preview" class="toggle-chip is-active" title="鼠标悬停字体卡片时，右侧合成画面实时预览">
+              👁 悬停上屏
+            </button>
+          </div>
+        </div>
+
+        <!-- 预览文案输入框 -->
+        <div class="preview-input-wrap">
+          <input
+            type="text"
+            id="preview-text-input"
+            class="preview-input"
+            value="艾司唑仑依赖症 / DARKDAIZE"
+            placeholder="输入任意中英文预览文案..."
+            spellcheck="false"
+          />
+          <button type="button" id="btn-clear-preview" class="input-clear-btn" title="清空并恢复默认词">✕</button>
+        </div>
+
+        <!-- 快捷测试词胶囊 -->
+        <div class="quick-phrases" id="quick-phrases">
+          <button type="button" class="phrase-pill is-active" data-phrase="艾司唑仑依赖症 / DARKDAIZE">中英混排</button>
+          <button type="button" class="phrase-pill" data-phrase="HYPE 2026 ACID GRAPHICS">酸性HYPE</button>
+          <button type="button" class="phrase-pill" data-phrase="中继站 CHECK POINT · 01-04">中文排版</button>
+          <button type="button" class="phrase-pill" data-phrase="0123456789 · #26.0 / [VF]">数字标点</button>
+        </div>
+      </div>
+
+      <!-- 2. 清晰度与检索控制区 -->
+      <div class="panel-controls">
+        <div class="search-row">
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input
+              type="text"
+              id="search-input"
+              class="search-input"
+              placeholder="搜字体名 / PS名 / 拼音首字母 (如 pf, st, din)"
+              spellcheck="false"
+            />
+            <button type="button" id="btn-clear-search" class="search-clear-btn hidden" title="清除搜索">✕</button>
+          </div>
+        </div>
+
+        <div class="clarity-row">
+          <div class="size-slider-group">
+            <span class="ctrl-label">字号</span>
+            <input
+              type="range"
+              id="size-slider"
+              class="linear-slider"
+              min="18"
+              max="96"
+              step="1"
+              value="40"
+              aria-label="字体预览大小"
+            />
+            <span id="size-readout" class="mono-readout">40px</span>
+          </div>
+
+          <div class="clarity-actions">
+            <div class="segmented-ctrl" id="theme-switcher" role="group" aria-label="卡片对比度底色">
+              <button type="button" class="seg-btn is-active" data-theme="gray" title="AE 暗灰">暗</button>
+              <button type="button" class="seg-btn" data-theme="black" title="高对比纯黑">黑</button>
+              <button type="button" class="seg-btn" data-theme="light" title="纸张亮白">白</button>
+            </div>
+            <button type="button" id="btn-layout-toggle" class="icon-btn" title="切换单列 / 双列网格">
+              <span id="layout-icon">☰</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 3. 紧凑横向胶囊条（A2 锁定规范） -->
+        <div class="pill-strip" id="filter-pill-strip" role="tablist" aria-label="字体筛选与标签">
+          <button type="button" class="filter-pill is-active" data-filter="all">全部</button>
+          <button type="button" class="filter-pill" data-filter="favorites">★ 收藏</button>
+          <button type="button" class="filter-pill" data-filter="mru">🕒 最近</button>
+          <button type="button" class="filter-pill" data-filter="cjk">文 中文</button>
+          <button type="button" class="filter-pill" data-filter="vf">VF 可变</button>
+          <button type="button" id="btn-hide-missing" class="filter-pill filter-pill-toggle" title="隐藏包含缺字(豆腐块)的字体">
+            🚫 隐缺字
+          </button>
+          <span class="strip-sep"></span>
+          <div id="tag-pills-container" class="tag-pills-container"></div>
+          <div class="new-tag-inline" id="new-tag-inline">
+            <button type="button" id="btn-add-tag-trigger" class="filter-pill pill-add">+ 新建</button>
+            <input
+              type="text"
+              id="new-tag-input"
+              class="new-tag-input hidden"
+              placeholder="#标签名 回车"
+              maxlength="16"
+            />
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. 字体卡片滚动列表 -->
+      <div id="font-list-viewport" class="font-list-viewport theme-gray">
+        <div id="font-list" class="font-list layout-single" role="listbox" aria-label="字体列表"></div>
+        <div id="font-empty-state" class="empty-state hidden">
+          <div class="empty-title">没有匹配的字体</div>
+          <div class="empty-sub">试试关闭“🚫 隐缺字”或更换搜索关键词</div>
+        </div>
+        <div id="load-more-sentinel" class="load-sentinel"></div>
+      </div>
+
+      <!-- 5. 底部状态动作栏 -->
+      <footer class="panel-footer">
+        <div class="ps-info-wrap" title="当前选中字体的 PostScript 名称">
+          <span class="ps-tag">PS</span>
+          <code id="active-ps-name" class="ps-code">PingFangSC-Semibold</code>
+          <button type="button" id="btn-copy-ps" class="copy-ps-btn" title="复制 PostScript 名称">复制</button>
+        </div>
+        <button type="button" id="btn-apply-font" class="apply-primary-btn">
+          应用到图层 <kbd>⏎</kbd>
+        </button>
+      </footer>
+
+      <!-- 标签管理浮层（挂载在面板内，随卡片定位） -->
+      <div id="tag-popover" class="tag-popover hidden" role="dialog" aria-label="管理字体标签">
+        <div class="popover-header">
+          <span id="popover-font-title" class="popover-title">管理标签</span>
+          <button type="button" id="btn-close-popover" class="popover-close">✕</button>
+        </div>
+        <div id="popover-tag-list" class="popover-tag-list"></div>
+        <div class="popover-create-row">
+          <input type="text" id="popover-new-tag" class="popover-input" placeholder="输入新标签，如 #海报" maxlength="16" />
+          <button type="button" id="btn-popover-add-tag" class="popover-add-btn">添加</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧辅助区：模拟 AE 2026 合成预览窗 -->
+    <aside id="mock-ae-stage" class="mock-stage" aria-label="模拟 After Effects 2026 合成画布">
+      <div class="stage-topbar">
+        <div class="stage-comp-info">
+          <span class="comp-badge">COMP</span>
+          <span class="comp-name">Acid_Title_Main_2026.aep</span>
+          <span class="comp-meta">1920×1080 · 60fps · AE 26.0</span>
+        </div>
+        <div class="stage-hint">
+          <span><kbd>↑</kbd><kbd>↓</kbd> 切换字体</span>
+          <span><kbd>⏎</kbd> 锁定应用</span>
+        </div>
+      </div>
+
+      <!-- 16:9 合成画布 -->
+      <div class="stage-canvas-frame">
+        <div class="stage-canvas" id="stage-canvas">
+          <div class="stage-grid-overlay"></div>
+          <div class="stage-safe-margin"></div>
+
+          <!-- 3 个模拟 AE 文字图层 -->
+          <div class="mock-layer-stack" id="mock-layer-stack"></div>
+        </div>
+      </div>
+
+      <!-- 模拟时间轴/图层选择器 -->
+      <div class="stage-layers-panel">
+        <div class="layers-panel-header">
+          <span>时间轴选中文字图层（点击切换）</span>
+          <span id="stage-preview-badge" class="stage-mode-badge">已锁定</span>
+        </div>
+        <div id="mock-layer-list" class="mock-layer-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- 全局轻提示 Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- 严格使用传统 script 按顺序引入，兼容 file:// 与 Adobe CEP -->
+  <script src="js/mockFonts.js"></script>
+  <script src="js/glyphChecker.js"></script>
+  <script src="js/aeBridge.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
