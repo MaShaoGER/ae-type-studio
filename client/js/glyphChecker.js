@@ -37,15 +37,21 @@
     ctx.fillStyle = '#ffffff';
     ctx.fillText(ch, 6, 24);
     var width = ctx.measureText(ch).width;
-    var data = ctx.getImageData(0, 0, 48, 48).data;
     var sum = 0;
     var nonZero = 0;
-    for (var i = 3; i < data.length; i += 8) {
-      var alpha = data[i];
-      if (alpha > 16) {
-        nonZero++;
-        sum = (sum + alpha * ((i >> 2) % 31)) | 0;
+    try {
+      var data = ctx.getImageData(0, 0, 48, 48).data;
+      for (var i = 3; i < data.length; i += 8) {
+        var alpha = data[i];
+        if (alpha > 16) {
+          nonZero++;
+          sum = (sum + alpha * ((i >> 2) % 31)) | 0;
+        }
       }
+    } catch (e) {
+      // CEF 严格策略受限时降级为纯宽度比对
+      nonZero = -1;
+      sum = -1;
     }
     return {
       width: Math.round(width * 100),

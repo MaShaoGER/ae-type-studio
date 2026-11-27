@@ -1,7 +1,9 @@
 /**
  * AE 2026 宿主通信适配层 (Bridge)
- * 第一阶段在浏览器中维护 3 个模拟 AE 2026 文字图层，并支持通过 Local Font Access API 读取本机真实字体；
- * 第二阶段接入 Adobe CEP 后，仅需在此文件内对接 CSInterface.evalScript('app.fonts...')，前端 UI 无需改动。
+ * 同时支持：
+ * 1) 真实 Adobe CEP 环境（__adobe_cep__ -> host/index.jsx AEFontHost）
+ * 2) CEP 联调模拟模式（?mock_cep=1）
+ * 3) 独立网页预览模式（右侧模拟 AE 2026 合成舞台 + Local Font Access API）
  */
 (function (global) {
   var mockLayers = [
@@ -51,9 +53,25 @@
 
   var activeLayerId = 'layer-title';
   var listeners = [];
+  var injectedFontFamilies = new Set();
+  var dynamicStyleEl = null;
+  var pollTimer = null;
+  var lastLayerSignature = '';
+
+  function isRealCEP() {
+    return typeof global.__adobe_cep__ !== 'undefined';
+  }
+
+  function isMockCEP() {
+    try {
+      return !!(global.location && /[?&]mock_cep=1(?:&|$)/.test(global.location.search));
+    } catch (e) {
+      return false;
+    }
+  }
 
   function isCEP() {
-    return typeof global.__adobe_cep__ !== 'undefined';
+    return isRealCEP() || isMockCEP();
   }
 
   function getLayers() {
@@ -78,12 +96,373 @@
     return null;
   }
 
+  function on(fn) {
+    if (typeof fn === 'function') listeners.push(fn);
+  }
+
+  function notify(event, data) {
+    for (var i = 0; i < listeners.length; i++) {
+      listeners[i](event, data);
+    }
+  }
+
   /**
-   * 将字体应用到当前模拟 AE 文字图层（isPreviewOnly 为 true 时仅悬停上屏，不写入历史）
+   * 跨平台磁盘路径转为 file:// URL（兼容 Windows 盘符 C:\... 与 macOS /Users/...）
+   */
+  function locationToFileUrl(fsPath) {
+    if (!fsPath) return '';
+    var normalized = String(fsPath).replace(/\\/g, '/');
+    var segments = normalized.split('/');
+    var encoded = [];
+    for (var i = 0; i < segments.length; i++) {
+      var seg = segments[i];
+      if (i === 0 && /^[A-Za-z]:$/.test(seg)) {
+        // Windows 盘符保留冒号，不可编码为 %3A
+        encoded.push(seg);
+      } else {
+        encoded.push(encodeURIComponent(seg));
+      }
+    }
+    var joined = encoded.join('/');
+    if (joined.charAt(0) === '/') {
+      return 'file://' + joined;
+    }
+    return 'file:///' + joined;
+  }
+
+  function inferFontFormat(locationPath) {
+    var lower = String(locationPath || '').toLowerCase();
+    if (/\.otf$/.test(lower)) return 'opentype';
+    if (/\.woff2$/.test(lower)) return 'woff2';
+    if (/\.woff$/.test(lower)) return 'woff';
+    if (/\.ttf$/.test(lower)) return 'truetype';
+    return '';
+  }
+
+  function ensureDynamicStyleTag() {
+    if (dynamicStyleEl) return dynamicStyleEl;
+    dynamicStyleEl = document.getElementById('ae-dynamic-fontfaces');
+    if (!dynamicStyleEl) {
+      dynamicStyleEl = document.createElement('style');
+      dynamicStyleEl.id = 'ae-dynamic-fontfaces';
+      document.head.appendChild(dynamicStyleEl);
+    }
+    return dynamicStyleEl;
+  }
+
+  /**
+   * 按需向浏览器/CEF 注入单个字族的 @font-face 规则
+   * 对超大 .ttc 字体集合跳过 url() 直接走 local()，避免 CEF 内存飙升
+   */
+  function ensureFontFaceLoaded(fontObj) {
+    if (!fontObj || !fontObj.familyName || !fontObj.styles || !fontObj.styles.length) return;
+    var key = fontObj.familyName.toLowerCase();
+    if (injectedFontFamilies.has(key)) return;
+    injectedFontFamilies.add(key);
+
+    var cssRules = [];
+    var escapedFam = fontObj.familyName.replace(/'/g, "\\'");
+
+    for (var i = 0; i < fontObj.styles.length; i++) {
+      var st = fontObj.styles[i];
+      var srcParts = [];
+      if (st.postScriptName) {
+        srcParts.push("local('" + String(st.postScriptName).replace(/'/g, "\\'") + "')");
+      }
+      if (st.fullName && st.fullName !== st.postScriptName) {
+        srcParts.push("local('" + String(st.fullName).replace(/'/g, "\\'") + "')");
+      }
+      if (st.location && !/\.ttc$/i.test(st.location)) {
+        var fmt = inferFontFormat(st.location);
+        if (fmt) {
+          srcParts.push("url('" + locationToFileUrl(st.location) + "') format('" + fmt + "')");
+        }
+      }
+      if (!srcParts.length) continue;
+
+      cssRules.push(
+        "@font-face {" +
+          "font-family: '" + escapedFam + "';" +
+          "src: " + srcParts.join(', ') + ";" +
+          "font-weight: " + (st.weight || 400) + ";" +
+          "font-style: " + (st.italic ? 'italic' : 'normal') + ";" +
+          "font-display: swap;" +
+        "}"
+      );
+    }
+
+    if (cssRules.length) {
+      var styleEl = ensureDynamicStyleTag();
+      styleEl.appendChild(document.createTextNode(cssRules.join('\n') + '\n'));
+    }
+  }
+
+  // ?mock_cep=1 模式下的模拟宿主桩数据，便于脱离 AE 独立验证 CEP 协议逻辑
+  function runMockCEPScript(script) {
+    var mockData = global.AEFontData ? global.AEFontData.MOCK_FONTS : [];
+    if (script.indexOf('AEFontHost.getAllFonts') !== -1) {
+      var fams = [];
+      for (var i = 0; i < mockData.length; i++) {
+        var f = mockData[i];
+        var styles = [];
+        for (var j = 0; j < f.styles.length; j++) {
+          styles.push({
+            styleName: f.styles[j].styleName,
+            postScriptName: f.styles[j].postScriptName,
+            fullName: f.familyName + ' ' + f.styles[j].styleName,
+            weight: f.styles[j].weight,
+            italic: f.styles[j].italic,
+            location: ''
+          });
+        }
+        var axes = [];
+        if (f.axes && f.axes.length) {
+          for (var a = 0; a < f.axes.length; a++) {
+            axes.push({
+              tag: f.axes[a].tag,
+              name: f.axes[a].name,
+              min: f.axes[a].min,
+              max: f.axes[a].max,
+              def: f.axes[a].default
+            });
+          }
+        }
+        fams.push({
+          familyName: f.familyName,
+          displayNameCn: f.displayNameCn,
+          pinyinInitials: f.pinyinInitials,
+          cssFamily: f.cssFamily,
+          tags: f.tags,
+          hasCJK: f.hasCJK,
+          isVariable: f.isVariable,
+          axes: axes,
+          isFromAdobeFonts: false,
+          styles: styles
+        });
+      }
+      return JSON.stringify({
+        ok: true,
+        aeVersion: '26.0.0x0 (Mock CEP)',
+        os: 'Mac OS 15.0',
+        families: fams,
+        favorites: ['Syne', 'PingFang SC'],
+        mru: ['PingFang SC', 'Chakra Petch']
+      });
+    }
+
+    if (script.indexOf('AEFontHost.getSelectedTextInfo') !== -1) {
+      var lyr = getSelectedLayer();
+      return JSON.stringify({
+        ok: true,
+        hasComp: true,
+        compName: 'Acid_Title_Main_2026',
+        selectedCount: 1,
+        layerName: lyr.name,
+        text: lyr.text,
+        postScriptName: lyr.postScriptName,
+        familyName: lyr.familyName,
+        styleName: lyr.styleName
+      });
+    }
+
+    if (script.indexOf('AEFontHost.applyFont') !== -1) {
+      var m = script.match(/AEFontHost\.applyFont\("([^"]*)"\)/);
+      var decoded = m ? decodeURIComponent(m[1]) : '';
+      var lines = decoded.split('\n');
+      var ps = lines[0] || '';
+      var isPrev = lines[1] === '1';
+      var activeLyr = getSelectedLayer();
+      if (!isPrev && activeLyr) {
+        activeLyr.postScriptName = ps;
+      }
+      return JSON.stringify({
+        ok: true,
+        appliedCount: 1,
+        postScriptName: ps,
+        layerName: activeLyr ? activeLyr.name : '标题层',
+        isPreviewOnly: isPrev
+      });
+    }
+
+    if (script.indexOf('AEFontHost.syncFavoriteFamily') !== -1) {
+      return JSON.stringify({ ok: true });
+    }
+
+    return JSON.stringify({ ok: false, error: 'Unknown mock script' });
+  }
+
+  function evalExtendScript(script) {
+    if (isRealCEP()) {
+      return new Promise(function (resolve) {
+        try {
+          global.__adobe_cep__.evalScript(script, function (res) {
+            resolve(res);
+          });
+        } catch (e) {
+          resolve(JSON.stringify({ ok: false, error: String(e) }));
+        }
+      });
+    }
+    if (isMockCEP()) {
+      return Promise.resolve(runMockCEPScript(script));
+    }
+    return Promise.resolve(JSON.stringify({ ok: false, error: 'Not in CEP environment' }));
+  }
+
+  function safeParseJson(raw, fallback) {
+    try {
+      if (!raw || raw === 'EvalScript error.') return fallback;
+      return JSON.parse(raw);
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function mapAxisStep(tag) {
+    if (tag === 'wght') return 10;
+    if (tag === 'wdth') return 1;
+    if (tag === 'slnt') return 1;
+    return 1;
+  }
+
+  /**
+   * 从 AE 26.0 宿主拉取全部可用字体家族
+   */
+  function fetchHostFonts() {
+    return evalExtendScript('AEFontHost.getAllFonts()').then(function (raw) {
+      var res = safeParseJson(raw, null);
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || '无法读取 After Effects 字体列表，请确认 host/index.jsx 已加载');
+      }
+
+      var checker = global.AEGlyphChecker;
+      var fonts = [];
+      var list = res.families || [];
+
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        var fam = item.familyName || 'Unknown';
+        var axes = [];
+        if (item.axes && item.axes.length) {
+          for (var a = 0; a < item.axes.length; a++) {
+            var ax = item.axes[a];
+            axes.push({
+              tag: ax.tag,
+              name: ax.name || ax.tag,
+              min: ax.min,
+              max: ax.max,
+              default: ax.def,
+              step: mapAxisStep(ax.tag)
+            });
+          }
+        }
+        fonts.push({
+          id: 'ae-' + fam.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-') + '-' + i,
+          familyName: fam,
+          cssFamily: item.cssFamily || ("'" + fam.replace(/'/g, "\\'") + "', 'PingFang SC', 'Microsoft YaHei', sans-serif"),
+          displayNameCn: item.displayNameCn || fam,
+          pinyinInitials: item.pinyinInitials || (checker ? checker.extractPinyinInitials(fam) : ''),
+          hasCJK: !!item.hasCJK,
+          isVariable: axes.length > 0,
+          axes: axes,
+          tags: item.tags || [],
+          styles: item.styles || [],
+          isFromAdobeFonts: !!item.isFromAdobeFonts,
+          isHostFont: true
+        });
+      }
+
+      return {
+        ok: true,
+        aeVersion: res.aeVersion || '',
+        os: res.os || '',
+        fonts: fonts,
+        favorites: res.favorites || [],
+        mru: res.mru || []
+      };
+    });
+  }
+
+  function getSelectedTextInfo() {
+    if (!isCEP()) {
+      var lyr = getSelectedLayer();
+      return Promise.resolve({
+        ok: true,
+        hasComp: true,
+        compName: 'Acid_Title_Main_2026',
+        selectedCount: 1,
+        layerName: lyr.name,
+        text: lyr.text,
+        postScriptName: lyr.postScriptName,
+        familyName: lyr.familyName,
+        styleName: lyr.styleName
+      });
+    }
+    return evalExtendScript('AEFontHost.getSelectedTextInfo()').then(function (raw) {
+      return safeParseJson(raw, { ok: false, error: '解析图层信息失败' });
+    });
+  }
+
+  function startLayerPolling(intervalMs) {
+    stopLayerPolling();
+    if (!isCEP()) return;
+
+    var pollFn = function () {
+      if (document.visibilityState !== 'visible') return;
+      getSelectedTextInfo().then(function (info) {
+        if (!info || !info.ok) return;
+        var sig = [info.hasComp, info.compName, info.selectedCount, info.layerName, info.text, info.postScriptName].join('|');
+        if (sig !== lastLayerSignature) {
+          lastLayerSignature = sig;
+          notify('hostSelectionChanged', info);
+        }
+      });
+    };
+
+    pollFn();
+    pollTimer = global.setInterval(pollFn, intervalMs || 1500);
+  }
+
+  function stopLayerPolling() {
+    if (pollTimer) {
+      global.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function formatAxesSpec(axesObj) {
+    if (!axesObj) return '';
+    var parts = [];
+    for (var tag in axesObj) {
+      if (axesObj.hasOwnProperty(tag) && typeof axesObj[tag] === 'number') {
+        parts.push(tag + ':' + axesObj[tag]);
+      }
+    }
+    return parts.join(',');
+  }
+
+  /**
+   * 应用字体到当前激活文字图层
    */
   function applyFontToActiveLayer(payload, isPreviewOnly) {
+    if (!payload) return Promise.resolve({ ok: false });
+
+    if (isCEP()) {
+      var psName = payload.postScriptName || payload.familyName || '';
+      var axesSpec = formatAxesSpec(payload.axesValues);
+      var rawArg = psName + '\n' + (isPreviewOnly ? '1' : '0') + '\n' + axesSpec;
+      var encoded = encodeURIComponent(rawArg);
+      return evalExtendScript('AEFontHost.applyFont("' + encoded + '")').then(function (raw) {
+        var res = safeParseJson(raw, { ok: false, error: '应用字体返回异常' });
+        if (res && res.ok && !isPreviewOnly) {
+          lastLayerSignature = '';
+        }
+        return res;
+      });
+    }
+
     var layer = getSelectedLayer();
-    if (!layer || !payload) return;
+    if (!layer) return Promise.resolve({ ok: false });
 
     if (!isPreviewOnly) {
       layer.fontId = payload.fontId;
@@ -101,16 +480,22 @@
       applied: payload,
       isPreviewOnly: !!isPreviewOnly
     });
+
+    return Promise.resolve({
+      ok: true,
+      appliedCount: 1,
+      postScriptName: payload.postScriptName || payload.familyName,
+      layerName: layer.name,
+      isPreviewOnly: !!isPreviewOnly
+    });
   }
 
-  function on(fn) {
-    if (typeof fn === 'function') listeners.push(fn);
-  }
-
-  function notify(event, data) {
-    for (var i = 0; i < listeners.length; i++) {
-      listeners[i](event, data);
-    }
+  function syncFavoriteFamily(familyName, shouldAdd) {
+    if (!isCEP() || !familyName) return Promise.resolve({ ok: true });
+    var encoded = encodeURIComponent(familyName + '\n' + (shouldAdd ? '1' : '0'));
+    return evalExtendScript('AEFontHost.syncFavoriteFamily("' + encoded + '")').then(function (raw) {
+      return safeParseJson(raw, { ok: false });
+    });
   }
 
   function inferWeightFromStyle(styleStr) {
@@ -126,9 +511,6 @@
     return 400;
   }
 
-  /**
-   * 尝试通过浏览器 Local Font Access API 读取电脑已安装的真实字体
-   */
   function loadLocalSystemFonts() {
     if (typeof global.queryLocalFonts !== 'function') {
       return Promise.reject(
@@ -190,7 +572,6 @@
         item.styles.sort(function (a, b) {
           return a.weight - b.weight;
         });
-        // 运行时再做一次真实 Canvas 汉字样本探测，精确补全 hasCJK 标记
         if (!item.hasCJK && checker) {
           var testProbe = checker.getMissingChars(item, '永');
           if (testProbe.length === 0) {
@@ -206,10 +587,19 @@
 
   global.AEBridge = {
     isCEP: isCEP,
+    isRealCEP: isRealCEP,
+    isMockCEP: isMockCEP,
     getLayers: getLayers,
     getSelectedLayer: getSelectedLayer,
     selectMockLayer: selectMockLayer,
     applyFontToActiveLayer: applyFontToActiveLayer,
+    fetchHostFonts: fetchHostFonts,
+    getSelectedTextInfo: getSelectedTextInfo,
+    startLayerPolling: startLayerPolling,
+    stopLayerPolling: stopLayerPolling,
+    syncFavoriteFamily: syncFavoriteFamily,
+    ensureFontFaceLoaded: ensureFontFaceLoaded,
+    locationToFileUrl: locationToFileUrl,
     loadLocalSystemFonts: loadLocalSystemFonts,
     on: on
   };

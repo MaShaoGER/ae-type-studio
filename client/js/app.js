@@ -40,23 +40,33 @@
   var observer = null;
 
   function loadPersistedState() {
+    var hasExplicitHoverPref = false;
     try {
       var raw = global.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      var saved = JSON.parse(raw);
-      if (typeof saved.fontSize === 'number') state.fontSize = saved.fontSize;
-      if (saved.cardTheme) state.cardTheme = saved.cardTheme;
-      if (saved.layout) state.layout = saved.layout;
-      if (typeof saved.syncLayerText === 'boolean') state.syncLayerText = saved.syncLayerText;
-      if (typeof saved.hoverPreview === 'boolean') state.hoverPreview = saved.hoverPreview;
-      if (typeof saved.hideMissing === 'boolean') state.hideMissing = saved.hideMissing;
-      if (Array.isArray(saved.favorites)) state.favorites = saved.favorites;
-      if (Array.isArray(saved.mru)) state.mru = saved.mru;
-      if (Array.isArray(saved.customTags) && saved.customTags.length) state.customTags = saved.customTags;
-      if (saved.fontTagMap && typeof saved.fontTagMap === 'object') state.fontTagMap = saved.fontTagMap;
-      if (saved.selectedStyles && typeof saved.selectedStyles === 'object') state.selectedStyles = saved.selectedStyles;
+      if (raw) {
+        var saved = JSON.parse(raw);
+        if (typeof saved.fontSize === 'number') state.fontSize = saved.fontSize;
+        if (saved.cardTheme) state.cardTheme = saved.cardTheme;
+        if (saved.layout) state.layout = saved.layout;
+        if (typeof saved.syncLayerText === 'boolean') state.syncLayerText = saved.syncLayerText;
+        if (typeof saved.hoverPreview === 'boolean') {
+          state.hoverPreview = saved.hoverPreview;
+          hasExplicitHoverPref = true;
+        }
+        if (typeof saved.hideMissing === 'boolean') state.hideMissing = saved.hideMissing;
+        if (Array.isArray(saved.favorites)) state.favorites = saved.favorites;
+        if (Array.isArray(saved.mru)) state.mru = saved.mru;
+        if (Array.isArray(saved.customTags) && saved.customTags.length) state.customTags = saved.customTags;
+        if (saved.fontTagMap && typeof saved.fontTagMap === 'object') state.fontTagMap = saved.fontTagMap;
+        if (saved.selectedStyles && typeof saved.selectedStyles === 'object') state.selectedStyles = saved.selectedStyles;
+      }
     } catch (e) {
       // 忽略存储解析异常
+    }
+
+    // CEP 真实宿主下首次默认关闭悬停上屏，保护 AE 合成渲染线程
+    if (Bridge.isCEP() && !hasExplicitHoverPref) {
+      state.hoverPreview = false;
     }
   }
 
@@ -101,6 +111,28 @@
     return null;
   }
 
+  function findFontByPostScriptOrFamily(psName, familyName) {
+    var i, j, f;
+    if (psName) {
+      for (i = 0; i < state.fonts.length; i++) {
+        f = state.fonts[i];
+        for (j = 0; j < f.styles.length; j++) {
+          if (f.styles[j].postScriptName === psName) {
+            return { font: f, styleIndex: j };
+          }
+        }
+      }
+    }
+    if (familyName) {
+      for (i = 0; i < state.fonts.length; i++) {
+        if (state.fonts[i].familyName === familyName) {
+          return { font: state.fonts[i], styleIndex: 0 };
+        }
+      }
+    }
+    return null;
+  }
+
   function getActiveStyle(fontObj) {
     var idx = state.selectedStyles[fontObj.id] || 0;
     if (idx < 0 || idx >= fontObj.styles.length) idx = 0;
@@ -132,7 +164,8 @@
       weight: weight,
       italic: st.italic,
       postScriptName: st.postScriptName,
-      variationSettings: getVariationCssString(fontObj)
+      variationSettings: getVariationCssString(fontObj),
+      axesValues: vf || null
     };
   }
 
@@ -288,7 +321,7 @@
         e.stopPropagation();
         state.selectedStyles[f.id] = parseInt(e.target.value, 10) || 0;
         saveState();
-        selectAndApplyFont(f.id, false);
+        selectAndApplyFont(f.id, false, true);
         updateSingleCard(f.id);
       });
       hoverActions.appendChild(select);
@@ -352,13 +385,14 @@
     card.addEventListener('mouseenter', function () {
       if (!state.hoverPreview) return;
       clearTimeout(hoverTimer);
+      var delay = Bridge.isCEP() ? 150 : 45;
       hoverTimer = setTimeout(function () {
         Bridge.applyFontToActiveLayer(buildApplyPayload(f), true);
-      }, 45);
+      }, delay);
     });
 
     card.addEventListener('click', function () {
-      selectAndApplyFont(f.id, true);
+      selectAndApplyFont(f.id, true, true);
     });
 
     return card;
@@ -475,7 +509,12 @@
     if (state.renderedCount >= list.length) return;
     var end = Math.min(state.renderedCount + BATCH_SIZE, list.length);
     var frag = document.createDocumentFragment();
+    var isCep = Bridge.isCEP();
+
     for (var i = state.renderedCount; i < end; i++) {
+      if (isCep) {
+        Bridge.ensureFontFaceLoaded(list[i].font);
+      }
       frag.appendChild(renderFontCard(list[i]));
     }
     els.fontList.appendChild(frag);
@@ -517,7 +556,7 @@
     state.mru = next;
   }
 
-  function selectAndApplyFont(fontId, addToMru) {
+  function selectAndApplyFont(fontId, addToMru, notifyOnApply) {
     var prevId = state.selectedFontId;
     state.selectedFontId = fontId;
     var f = getFontById(fontId);
@@ -543,12 +582,22 @@
     }
 
     updateFooterStatus();
-    Bridge.applyFontToActiveLayer(buildApplyPayload(f), false);
+    var payload = buildApplyPayload(f);
+    Bridge.applyFontToActiveLayer(payload, false).then(function (res) {
+      if (!Bridge.isCEP() || !notifyOnApply || !res) return;
+      if (res.ok) {
+        var countText = res.appliedCount > 1 ? res.appliedCount + ' 个文字层' : (res.layerName || '当前图层');
+        showToast('已应用至 ' + countText + ' · ' + (res.postScriptName || payload.postScriptName));
+      } else if (res.error) {
+        showToast(res.error);
+      }
+    });
   }
 
   function toggleFavorite(fontId) {
     var idx = state.favorites.indexOf(fontId);
-    if (idx === -1) {
+    var shouldAdd = idx === -1;
+    if (shouldAdd) {
       state.favorites.push(fontId);
       showToast('已加入星标收藏');
     } else {
@@ -557,11 +606,109 @@
     }
     saveState();
 
+    var f = getFontById(fontId);
+    if (f && Bridge.isCEP()) {
+      Bridge.syncFavoriteFamily(f.familyName, shouldAdd);
+    }
+
     if (state.activeFilter === 'favorites') {
       renderFontList(true);
     } else {
       updateSingleCard(fontId);
     }
+  }
+
+  // 更新 CEP 顶部图层关联状态条
+  function updateCepLayerBar(info) {
+    if (!els.cepLayerStatus || !els.cepLayerDot) return;
+    if (!info || !info.ok) {
+      els.cepLayerDot.classList.remove('is-connected');
+      els.cepLayerStatus.textContent = (info && info.error) || '未连接到 AE 合成';
+      return;
+    }
+    if (!info.hasComp) {
+      els.cepLayerDot.classList.remove('is-connected');
+      els.cepLayerStatus.textContent = '请先打开一个 AE 合成';
+      return;
+    }
+    if (info.selectedCount === 0) {
+      els.cepLayerDot.classList.remove('is-connected');
+      els.cepLayerStatus.textContent = '合成「' + info.compName + '」· 未选中文字图层';
+      return;
+    }
+    els.cepLayerDot.classList.add('is-connected');
+    var suffix = info.selectedCount > 1 ? ' (共 ' + info.selectedCount + ' 层)' : '';
+    els.cepLayerStatus.textContent = '已关联: ' + info.layerName + suffix;
+  }
+
+  function handleHostSelectionInfo(info) {
+    updateCepLayerBar(info);
+    if (!info || !info.ok || info.selectedCount === 0) return;
+
+    // 同步匹配当前文字图层的字体高亮
+    var matched = findFontByPostScriptOrFamily(info.postScriptName, info.familyName);
+    if (matched) {
+      state.selectedFontId = matched.font.id;
+      state.selectedStyles[matched.font.id] = matched.styleIndex;
+      updateFooterStatus();
+    }
+
+    // 用户未正在输入时同步图层文案到预览框
+    var isEditingPreview = document.activeElement === els.previewInput;
+    if (state.syncLayerText && info.text && !isEditingPreview && info.text !== state.previewText) {
+      setPreviewText(info.text, false);
+    } else if (matched) {
+      var prevSel = els.fontList.querySelector('.font-card.is-selected');
+      if (prevSel) prevSel.classList.remove('is-selected');
+      var curSel = els.fontList.querySelector('[data-font-id="' + matched.font.id + '"]');
+      if (curSel) curSel.classList.add('is-selected');
+    }
+  }
+
+  function loadHostFontsIntoPanel(isManualRefresh) {
+    if (els.btnRefreshFonts) {
+      els.btnRefreshFonts.disabled = true;
+      els.btnRefreshFonts.textContent = '↻ 扫描中...';
+    }
+    return Bridge.fetchHostFonts()
+      .then(function (data) {
+        state.fonts = data.fonts;
+        // 将 AE 原生收藏与本地收藏合并
+        if (data.favorites && data.favorites.length) {
+          for (var i = 0; i < data.favorites.length; i++) {
+            var matchFav = findFontByPostScriptOrFamily('', data.favorites[i]);
+            if (matchFav && state.favorites.indexOf(matchFav.font.id) === -1) {
+              state.favorites.push(matchFav.font.id);
+            }
+          }
+        }
+        // 将 AE 原生 MRU 合并
+        if (data.mru && data.mru.length) {
+          for (var m = data.mru.length - 1; m >= 0; m--) {
+            var matchMru = findFontByPostScriptOrFamily('', data.mru[m]);
+            if (matchMru) recordMru(matchMru.font.id);
+          }
+        }
+        initInitialTags();
+        if (state.fonts.length && !getFontById(state.selectedFontId)) {
+          state.selectedFontId = state.fonts[0].id;
+        }
+        renderFontList(false);
+        if (isManualRefresh) {
+          showToast('已刷新 AE 字库 · 共 ' + state.fonts.length + ' 族');
+        }
+        return Bridge.getSelectedTextInfo().then(handleHostSelectionInfo);
+      })
+      .catch(function (err) {
+        updateCepLayerBar({ ok: false, error: err.message || '读取 AE 字库失败' });
+        showToast(err.message || '读取 AE 字库失败');
+      })
+      .finally(function () {
+        if (els.btnRefreshFonts) {
+          els.btnRefreshFonts.disabled = false;
+          els.btnRefreshFonts.textContent = '↻ 刷新字库';
+        }
+      });
   }
 
   // 标签管理浮层
@@ -644,10 +791,10 @@
 
   // 渲染右侧模拟 AE 2026 合成舞台
   function renderMockStage(previewOverride) {
+    if (Bridge.isCEP()) return;
     var layers = Bridge.getLayers();
     var selected = Bridge.getSelectedLayer();
 
-    // 画布文字层
     els.mockLayerStack.innerHTML = '';
     for (var i = 0; i < layers.length; i++) {
       (function (layer) {
@@ -673,7 +820,6 @@
       })(layers[i]);
     }
 
-    // 底部时间轴层列表
     els.mockLayerList.innerHTML = '';
     for (var j = 0; j < layers.length; j++) {
       (function (layer) {
@@ -771,16 +917,14 @@
       }
 
       var targetFont = state.filteredFonts[nextIdx].font;
-      selectAndApplyFont(targetFont.id, false);
+      selectAndApplyFont(targetFont.id, false, false);
       var cardEl = els.fontList.querySelector('[data-font-id="' + targetFont.id + '"]');
       if (cardEl && cardEl.scrollIntoView) {
         cardEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
     } else if (e.key === 'Enter') {
       if (state.selectedFontId) {
-        selectAndApplyFont(state.selectedFontId, true);
-        var f = getFontById(state.selectedFontId);
-        if (f) showToast('已锁定应用: ' + f.familyName);
+        selectAndApplyFont(state.selectedFontId, true, true);
       }
     }
   }
@@ -801,46 +945,55 @@
       })(widthBtns[i]);
     }
 
-    els.btnToggleStage.addEventListener('click', function () {
-      var hidden = els.mockStage.classList.toggle('hidden');
-      els.btnToggleStage.classList.toggle('is-active', !hidden);
-    });
+    if (els.btnToggleStage) {
+      els.btnToggleStage.addEventListener('click', function () {
+        var hidden = els.mockStage.classList.toggle('hidden');
+        els.btnToggleStage.classList.toggle('is-active', !hidden);
+      });
+    }
 
-    // 读取本机真实字体
-    els.btnLoadLocalFonts.addEventListener('click', function () {
-      els.btnLoadLocalFonts.disabled = true;
-      els.btnLoadLocalFonts.textContent = '⏳ 正在读取本机字体...';
-      Bridge.loadLocalSystemFonts()
-        .then(function (localFonts) {
-          // 保留原有展示字体的标签和中文映射，合并其余真实字体
-          var existingMap = {};
-          for (var i = 0; i < FontData.MOCK_FONTS.length; i++) {
-            existingMap[FontData.MOCK_FONTS[i].familyName.toLowerCase()] = FontData.MOCK_FONTS[i];
-          }
-          var merged = FontData.MOCK_FONTS.slice();
-          var seenNames = new Set(Object.keys(existingMap));
+    if (els.btnRefreshFonts) {
+      els.btnRefreshFonts.addEventListener('click', function () {
+        loadHostFontsIntoPanel(true);
+      });
+    }
 
-          for (var j = 0; j < localFonts.length; j++) {
-            var lf = localFonts[j];
-            var key = lf.familyName.toLowerCase();
-            if (!seenNames.has(key)) {
-              seenNames.add(key);
-              merged.push(lf);
+    // 读取本机真实字体（网页版）
+    if (els.btnLoadLocalFonts) {
+      els.btnLoadLocalFonts.addEventListener('click', function () {
+        els.btnLoadLocalFonts.disabled = true;
+        els.btnLoadLocalFonts.textContent = '⏳ 正在读取本机字体...';
+        Bridge.loadLocalSystemFonts()
+          .then(function (localFonts) {
+            var existingMap = {};
+            for (var i = 0; i < FontData.MOCK_FONTS.length; i++) {
+              existingMap[FontData.MOCK_FONTS[i].familyName.toLowerCase()] = FontData.MOCK_FONTS[i];
             }
-          }
-          state.fonts = merged;
-          initInitialTags();
-          renderFontList(false);
-          showToast('成功载入 ' + localFonts.length + ' 组本机真实字体！');
-        })
-        .catch(function (err) {
-          showToast(err.message || '读取本机字体失败');
-        })
-        .finally(function () {
-          els.btnLoadLocalFonts.disabled = false;
-          els.btnLoadLocalFonts.textContent = '⚡ 读取本机真实字体';
-        });
-    });
+            var merged = FontData.MOCK_FONTS.slice();
+            var seenNames = new Set(Object.keys(existingMap));
+
+            for (var j = 0; j < localFonts.length; j++) {
+              var lf = localFonts[j];
+              var key = lf.familyName.toLowerCase();
+              if (!seenNames.has(key)) {
+                seenNames.add(key);
+                merged.push(lf);
+              }
+            }
+            state.fonts = merged;
+            initInitialTags();
+            renderFontList(false);
+            showToast('成功载入 ' + localFonts.length + ' 组本机真实字体！');
+          })
+          .catch(function (err) {
+            showToast(err.message || '读取本机字体失败');
+          })
+          .finally(function () {
+            els.btnLoadLocalFonts.disabled = false;
+            els.btnLoadLocalFonts.textContent = '⚡ 读取本机真实字体';
+          });
+      });
+    }
 
     // 同步图层与悬停开关
     els.btnSyncLayer.addEventListener('click', function () {
@@ -848,7 +1001,11 @@
       saveState();
       applyThemeAndLayoutUI();
       if (state.syncLayerText) {
-        setPreviewText(Bridge.getSelectedLayer().text, true);
+        if (Bridge.isCEP()) {
+          Bridge.getSelectedTextInfo().then(handleHostSelectionInfo);
+        } else {
+          setPreviewText(Bridge.getSelectedLayer().text, true);
+        }
       }
     });
 
@@ -864,8 +1021,13 @@
     });
 
     els.btnClearPreview.addEventListener('click', function () {
-      var def = Bridge.getSelectedLayer().text;
-      setPreviewText(def, true);
+      if (Bridge.isCEP()) {
+        Bridge.getSelectedTextInfo().then(function (info) {
+          setPreviewText((info && info.text) || 'AE 2026 字体预览', true);
+        });
+      } else {
+        setPreviewText(Bridge.getSelectedLayer().text, true);
+      }
     });
 
     els.quickPhrases.addEventListener('click', function (e) {
@@ -888,7 +1050,7 @@
       renderFontList(false);
     });
 
-    // 字号滑块（即时更新 DOM 样式，避免全量重绘闪烁）
+    // 字号滑块
     els.sizeSlider.addEventListener('input', function () {
       state.fontSize = parseInt(els.sizeSlider.value, 10) || 40;
       els.sizeReadout.textContent = state.fontSize + 'px';
@@ -979,16 +1141,14 @@
 
     els.btnApplyFont.addEventListener('click', function () {
       if (state.selectedFontId) {
-        selectAndApplyFont(state.selectedFontId, true);
-        var f = getFontById(state.selectedFontId);
-        if (f) showToast('已应用到当前图层: ' + f.familyName);
+        selectAndApplyFont(state.selectedFontId, true, true);
       }
     });
 
     // 鼠标移出列表时恢复锁定状态
     els.viewport.addEventListener('mouseleave', function () {
       clearTimeout(hoverTimer);
-      if (state.hoverPreview) {
+      if (state.hoverPreview && !Bridge.isCEP()) {
         renderMockStage(null);
       }
     });
@@ -1035,7 +1195,7 @@
 
     document.addEventListener('keydown', handleKeyboardNavigation);
 
-    // 响应模拟 AE 舞台变化
+    // 响应模拟 AE 舞台与真实 AE 轮询变化
     Bridge.on(function (event, data) {
       if (event === 'layerSelected') {
         state.selectedFontId = data.fontId || state.selectedFontId;
@@ -1047,12 +1207,25 @@
         renderMockStage(null);
       } else if (event === 'layerFontUpdated') {
         renderMockStage(data.isPreviewOnly ? data.applied : null);
+      } else if (event === 'hostSelectionChanged') {
+        handleHostSelectionInfo(data);
       }
     });
+
+    if (Bridge.isCEP()) {
+      global.addEventListener('focus', function () {
+        Bridge.getSelectedTextInfo().then(handleHostSelectionInfo);
+      });
+    }
   }
 
   function cacheElements() {
     els.cepPanel = document.getElementById('cep-panel');
+    els.cepLayerBar = document.getElementById('cep-layer-bar');
+    els.cepLayerDot = document.getElementById('cep-layer-dot');
+    els.cepLayerStatus = document.getElementById('cep-layer-status');
+    els.btnRefreshFonts = document.getElementById('btn-refresh-fonts');
+
     els.mockStage = document.getElementById('mock-ae-stage');
     els.btnToggleStage = document.getElementById('btn-toggle-stage');
     els.btnLoadLocalFonts = document.getElementById('btn-load-local-fonts');
@@ -1108,6 +1281,16 @@
 
     cacheElements();
     loadPersistedState();
+
+    if (Bridge.isCEP()) {
+      applyThemeAndLayoutUI();
+      renderTagPills();
+      bindEvents();
+      loadHostFontsIntoPanel(false).then(function () {
+        Bridge.startLayerPolling(1500);
+      });
+      return;
+    }
 
     state.fonts = FontData.MOCK_FONTS.slice();
     initInitialTags();

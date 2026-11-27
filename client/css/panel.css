@@ -226,6 +226,67 @@ kbd {
   background: var(--bg-panel);
 }
 
+/* AE 宿主实时图层状态栏（仅 mode-cep 显示） */
+.cep-layer-bar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: var(--radius-sm);
+  background: #1a1a1f;
+  border: 1px solid var(--border-subtle);
+}
+
+.mode-cep .cep-layer-bar {
+  display: flex;
+}
+
+.cep-layer-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cep-layer-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cep-layer-dot.is-connected {
+  background: #22c55e;
+}
+
+.cep-layer-status {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cep-refresh-btn {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cep-refresh-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-control-hover);
+}
+
 .header-top-row {
   display: flex;
   align-items: center;

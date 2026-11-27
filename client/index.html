@@ -44,6 +44,17 @@
     <section id="cep-panel" class="cep-panel width-420" tabindex="0" aria-label="AE 2026 高清字体面板">
       <!-- 1. 文案联动头部 -->
       <div class="panel-header">
+        <!-- AE 真实宿主实时图层状态栏（仅 mode-cep 显示） -->
+        <div id="cep-layer-bar" class="cep-layer-bar">
+          <div class="cep-layer-left">
+            <span id="cep-layer-dot" class="cep-layer-dot"></span>
+            <span id="cep-layer-status" class="cep-layer-status">正在连接 After Effects 26.0...</span>
+          </div>
+          <button type="button" id="btn-refresh-fonts" class="cep-refresh-btn" title="重新扫描 AE 系统字库">
+            ↻ 刷新字库
+          </button>
+        </div>
+
         <div class="header-top-row">
           <div class="panel-title-wrap">
             <span class="panel-dot"></span>
