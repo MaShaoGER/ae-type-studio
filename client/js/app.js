@@ -4,6 +4,7 @@
 (function (global) {
   var STORAGE_KEY = 'ae_acid_font_panel_v1';
   var BATCH_SIZE = 40;
+  var SVG_NS = 'http://www.w3.org/2000/svg';
 
   var FontData = global.AEFontData;
   var GlyphChecker = global.AEGlyphChecker;
@@ -16,7 +17,7 @@
     renderedCount: 0,
     previewText: '艾司唑仑依赖症 / DARKDAIZE',
     searchQuery: '',
-    activeFilter: 'all', // all | favorites | mru | cjk | vf | tag:<tagName>
+    activeFilter: 'all', // all | favorites | mru | cjk | vf
     hideMissing: false,
     fontSize: 40,
     cardTheme: 'gray', // gray | black | light
@@ -28,16 +29,66 @@
     vfValues: {}, // fontId -> { wght, wdth, slnt }
     expandedVfId: null,
     favorites: ['syne-y2k', 'pingfang-sc', 'bodoni-72'],
-    mru: ['pingfang-sc', 'chakra-petch', 'syne-y2k'],
-    customTags: FontData.DEFAULT_TAGS.slice(),
-    fontTagMap: {}, // fontId -> [tag1, tag2]
-    popoverFontId: null
+    mru: ['pingfang-sc', 'chakra-petch', 'syne-y2k']
   };
 
   var els = {};
   var toastTimer = null;
   var hoverTimer = null;
+  var fontRefreshTimer = null;
+  var overflowRaf = null;
+  var copyFeedbackTimer = null;
   var observer = null;
+
+  function createIconSvg(symbolId, className) {
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', className || 'ico ico-12');
+    svg.setAttribute('aria-hidden', 'true');
+    var use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', '#' + symbolId);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  function setSvgUseHref(svgEl, symbolId) {
+    if (!svgEl) return;
+    var use = svgEl.querySelector('use');
+    if (use) {
+      use.setAttribute('href', '#' + symbolId);
+    }
+  }
+
+  function setButtonIconAndLabel(btn, symbolId, labelText, spinning) {
+    if (!btn) return;
+    var svgEl = btn.querySelector('svg');
+    if (svgEl) {
+      setSvgUseHref(svgEl, symbolId);
+      svgEl.classList.toggle('is-spinning', !!spinning);
+    }
+    var lbl = btn.querySelector('.btn-label');
+    if (lbl && typeof labelText === 'string') {
+      lbl.textContent = labelText;
+    }
+  }
+
+  function updateOverflowMasks() {
+    if (!els.fontList) return;
+    var lines = els.fontList.querySelectorAll('.card-preview-line');
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      line.classList.toggle('is-overflowing', line.scrollWidth > line.clientWidth + 1);
+    }
+  }
+
+  function scheduleOverflowCheck() {
+    if (overflowRaf) {
+      cancelAnimationFrame(overflowRaf);
+    }
+    overflowRaf = requestAnimationFrame(function () {
+      overflowRaf = null;
+      updateOverflowMasks();
+    });
+  }
 
   function loadPersistedState() {
     var hasExplicitHoverPref = false;
@@ -45,20 +96,41 @@
       var raw = global.localStorage.getItem(STORAGE_KEY);
       if (raw) {
         var saved = JSON.parse(raw);
-        if (typeof saved.fontSize === 'number') state.fontSize = saved.fontSize;
-        if (saved.cardTheme) state.cardTheme = saved.cardTheme;
-        if (saved.layout) state.layout = saved.layout;
-        if (typeof saved.syncLayerText === 'boolean') state.syncLayerText = saved.syncLayerText;
-        if (typeof saved.hoverPreview === 'boolean') {
-          state.hoverPreview = saved.hoverPreview;
-          hasExplicitHoverPref = true;
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+          if (typeof saved.fontSize === 'number' && Number.isFinite(saved.fontSize)) {
+            state.fontSize = Math.min(96, Math.max(18, Math.round(saved.fontSize)));
+          }
+          if (saved.cardTheme === 'gray' || saved.cardTheme === 'black' || saved.cardTheme === 'light') {
+            state.cardTheme = saved.cardTheme;
+          }
+          if (saved.layout === 'single' || saved.layout === 'grid') {
+            state.layout = saved.layout;
+          }
+          if (typeof saved.syncLayerText === 'boolean') state.syncLayerText = saved.syncLayerText;
+          if (typeof saved.hoverPreview === 'boolean') {
+            state.hoverPreview = saved.hoverPreview;
+            hasExplicitHoverPref = true;
+          }
+          if (typeof saved.hideMissing === 'boolean') state.hideMissing = saved.hideMissing;
+          if (Array.isArray(saved.favorites)) {
+            state.favorites = saved.favorites.filter(function (id) { return typeof id === 'string'; });
+          }
+          if (Array.isArray(saved.mru)) {
+            state.mru = saved.mru.filter(function (id) { return typeof id === 'string'; });
+          }
+          if (saved.selectedStyles && typeof saved.selectedStyles === 'object' && !Array.isArray(saved.selectedStyles)) {
+            var cleanStyles = {};
+            var styleKeys = Object.keys(saved.selectedStyles);
+            for (var i = 0; i < styleKeys.length; i++) {
+              var sk = styleKeys[i];
+              var sv = saved.selectedStyles[sk];
+              if (typeof sv === 'number' && Number.isFinite(sv) && sv >= 0) {
+                cleanStyles[sk] = Math.floor(sv);
+              }
+            }
+            state.selectedStyles = cleanStyles;
+          }
         }
-        if (typeof saved.hideMissing === 'boolean') state.hideMissing = saved.hideMissing;
-        if (Array.isArray(saved.favorites)) state.favorites = saved.favorites;
-        if (Array.isArray(saved.mru)) state.mru = saved.mru;
-        if (Array.isArray(saved.customTags) && saved.customTags.length) state.customTags = saved.customTags;
-        if (saved.fontTagMap && typeof saved.fontTagMap === 'object') state.fontTagMap = saved.fontTagMap;
-        if (saved.selectedStyles && typeof saved.selectedStyles === 'object') state.selectedStyles = saved.selectedStyles;
       }
     } catch (e) {
       // 忽略存储解析异常
@@ -81,27 +153,12 @@
         hideMissing: state.hideMissing,
         favorites: state.favorites,
         mru: state.mru,
-        customTags: state.customTags,
-        fontTagMap: state.fontTagMap,
         selectedStyles: state.selectedStyles
       };
       global.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch (e) {
       // 忽略配额限制
     }
-  }
-
-  function initInitialTags() {
-    for (var i = 0; i < state.fonts.length; i++) {
-      var f = state.fonts[i];
-      if (!state.fontTagMap[f.id]) {
-        state.fontTagMap[f.id] = (f.tags || []).slice();
-      }
-    }
-  }
-
-  function getFontTags(fontId) {
-    return state.fontTagMap[fontId] || [];
   }
 
   function getFontById(fontId) {
@@ -179,15 +236,70 @@
     }, 2200);
   }
 
+  function legacyCopyText(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (e) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function triggerCopyFeedback(text) {
+    showToast('已复制 PostScript 名: ' + text);
+    if (!els.btnCopyPs) return;
+    var svgEl = els.btnCopyPs.querySelector('svg');
+    setSvgUseHref(svgEl, 'ico-check');
+    els.btnCopyPs.classList.add('is-copied');
+    clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = setTimeout(function () {
+      setSvgUseHref(svgEl, 'ico-copy');
+      els.btnCopyPs.classList.remove('is-copied');
+    }, 1200);
+  }
+
+  function copyPostScriptName(text) {
+    if (!text) return;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text)
+        .then(function () {
+          triggerCopyFeedback(text);
+        })
+        .catch(function () {
+          if (legacyCopyText(text)) {
+            triggerCopyFeedback(text);
+          } else {
+            showToast('PostScript: ' + text);
+          }
+        });
+      return;
+    }
+    if (legacyCopyText(text)) {
+      triggerCopyFeedback(text);
+    } else {
+      showToast('PostScript: ' + text);
+    }
+  }
+
   function computeFilteredFonts() {
     var list = state.fonts;
     var out = [];
 
     for (var i = 0; i < list.length; i++) {
       var f = list[i];
-      var tags = getFontTags(f.id);
 
-      // 1. 分类/标签过滤
+      // 1. 分类过滤
       if (state.activeFilter === 'favorites') {
         if (state.favorites.indexOf(f.id) === -1) continue;
       } else if (state.activeFilter === 'mru') {
@@ -196,13 +308,10 @@
         if (!f.hasCJK) continue;
       } else if (state.activeFilter === 'vf') {
         if (!f.isVariable) continue;
-      } else if (state.activeFilter.indexOf('tag:') === 0) {
-        var targetTag = state.activeFilter.slice(4);
-        if (tags.indexOf(targetTag) === -1) continue;
       }
 
-      // 2. 关键词检索
-      if (state.searchQuery && !GlyphChecker.matchesQuery(f, state.searchQuery, tags)) {
+      // 2. 关键词检索（保留对字体内置 tags 语义词的检索兼容）
+      if (state.searchQuery && !GlyphChecker.matchesQuery(f, state.searchQuery, f.tags || [])) {
         continue;
       }
 
@@ -227,21 +336,7 @@
 
     state.filteredFonts = out;
     if (els.fontCountBadge) {
-      els.fontCountBadge.textContent = out.length + ' / ' + state.fonts.length + ' 族';
-    }
-  }
-
-  function renderTagPills() {
-    var container = els.tagPillsContainer;
-    container.innerHTML = '';
-    for (var i = 0; i < state.customTags.length; i++) {
-      var tag = state.customTags[i];
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'filter-pill' + (state.activeFilter === 'tag:' + tag ? ' is-active' : '');
-      btn.textContent = tag;
-      btn.setAttribute('data-filter', 'tag:' + tag);
-      container.appendChild(btn);
+      els.fontCountBadge.textContent = out.length + '/' + state.fonts.length + ' 族';
     }
   }
 
@@ -252,15 +347,17 @@
     var isStarred = state.favorites.indexOf(f.id) !== -1;
     var isSelected = state.selectedFontId === f.id;
     var isVfOpen = state.expandedVfId === f.id;
-    var tags = getFontTags(f.id);
+    var hasMultiStyle = f.styles.length > 1;
 
     var card = document.createElement('div');
-    card.className = 'font-card' + (isSelected ? ' is-selected' : '');
+    card.className = 'font-card'
+      + (isSelected ? ' is-selected' : '')
+      + (hasMultiStyle ? ' has-multi-style' : '');
     card.setAttribute('data-font-id', f.id);
     card.setAttribute('role', 'option');
     card.setAttribute('aria-selected', isSelected ? 'true' : 'false');
 
-    // 顶部信息栏
+    // 顶部元信息栏
     var metaRow = document.createElement('div');
     metaRow.className = 'card-meta-row';
 
@@ -269,9 +366,16 @@
 
     var nameEl = document.createElement('span');
     nameEl.className = 'card-font-name';
-    nameEl.textContent = f.displayNameCn && f.displayNameCn !== f.familyName
-      ? f.familyName + ' · ' + f.displayNameCn
-      : f.familyName;
+    var primarySpan = document.createElement('span');
+    primarySpan.className = 'card-family-primary';
+    primarySpan.textContent = f.familyName;
+    nameEl.appendChild(primarySpan);
+    if (f.displayNameCn && f.displayNameCn !== f.familyName) {
+      var cnSpan = document.createElement('span');
+      cnSpan.className = 'card-family-cn';
+      cnSpan.textContent = ' · ' + f.displayNameCn;
+      nameEl.appendChild(cnSpan);
+    }
     nameEl.title = f.familyName + ' (' + activeStyle.postScriptName + ')';
 
     var styleMuted = document.createElement('span');
@@ -303,7 +407,7 @@
     var hoverActions = document.createElement('div');
     hoverActions.className = 'card-hover-actions';
 
-    if (f.styles.length > 1) {
+    if (hasMultiStyle) {
       var select = document.createElement('select');
       select.className = 'card-weight-select';
       select.title = '切换字重';
@@ -341,23 +445,13 @@
       hoverActions.appendChild(vfBtn);
     }
 
-    var tagBtn = document.createElement('button');
-    tagBtn.type = 'button';
-    tagBtn.className = 'card-mini-btn' + (tags.length ? ' is-active' : '');
-    tagBtn.textContent = '🏷️';
-    tagBtn.title = tags.length ? '标签: ' + tags.join(', ') : '添加标签';
-    tagBtn.addEventListener('click', function (e) {
-      e.stopPropagation();
-      openTagPopover(f.id, tagBtn);
-    });
-    hoverActions.appendChild(tagBtn);
-
-    // 星标收藏常驻
+    // 单色 SVG 星标收藏按钮
     var starBtn = document.createElement('button');
     starBtn.type = 'button';
     starBtn.className = 'card-star-btn' + (isStarred ? ' is-starred' : '');
-    starBtn.textContent = isStarred ? '★' : '☆';
+    starBtn.appendChild(createIconSvg(isStarred ? 'ico-star-filled' : 'ico-star', 'ico ico-12'));
     starBtn.title = isStarred ? '取消收藏' : '收藏此字体';
+    starBtn.setAttribute('aria-label', starBtn.title);
     starBtn.addEventListener('click', function (e) {
       e.stopPropagation();
       toggleFavorite(f.id);
@@ -473,7 +567,10 @@
           var card = els.fontList.querySelector('[data-font-id="' + fontObj.id + '"]');
           if (card) {
             var line = card.querySelector('.card-preview-line');
-            if (line) applyPreviewStyleToElement(line, fontObj, getActiveStyle(fontObj));
+            if (line) {
+              applyPreviewStyleToElement(line, fontObj, getActiveStyle(fontObj));
+              scheduleOverflowCheck();
+            }
           }
           state.selectedFontId = fontObj.id;
           Bridge.applyFontToActiveLayer(buildApplyPayload(fontObj), false);
@@ -502,6 +599,7 @@
     if (!oldCard) return;
     var fresh = renderFontCard(state.filteredFonts[idx]);
     oldCard.parentNode.replaceChild(fresh, oldCard);
+    scheduleOverflowCheck();
   }
 
   function appendNextBatch() {
@@ -519,6 +617,7 @@
     }
     els.fontList.appendChild(frag);
     state.renderedCount = end;
+    scheduleOverflowCheck();
   }
 
   function renderFontList(preserveScroll) {
@@ -633,11 +732,11 @@
     }
     if (info.selectedCount === 0) {
       els.cepLayerDot.classList.remove('is-connected');
-      els.cepLayerStatus.textContent = '合成「' + info.compName + '」· 未选中文字图层';
+      els.cepLayerStatus.textContent = '合成「' + info.compName + '」· 未选文字层';
       return;
     }
     els.cepLayerDot.classList.add('is-connected');
-    var suffix = info.selectedCount > 1 ? ' (共 ' + info.selectedCount + ' 层)' : '';
+    var suffix = info.selectedCount > 1 ? ' (' + info.selectedCount + '层)' : '';
     els.cepLayerStatus.textContent = '已关联: ' + info.layerName + suffix;
   }
 
@@ -668,7 +767,7 @@
   function loadHostFontsIntoPanel(isManualRefresh) {
     if (els.btnRefreshFonts) {
       els.btnRefreshFonts.disabled = true;
-      els.btnRefreshFonts.textContent = '↻ 扫描中...';
+      setButtonIconAndLabel(els.btnRefreshFonts, 'ico-refresh', '扫描中', true);
     }
     return Bridge.fetchHostFonts()
       .then(function (data) {
@@ -689,7 +788,6 @@
             if (matchMru) recordMru(matchMru.font.id);
           }
         }
-        initInitialTags();
         if (state.fonts.length && !getFontById(state.selectedFontId)) {
           state.selectedFontId = state.fonts[0].id;
         }
@@ -706,87 +804,9 @@
       .finally(function () {
         if (els.btnRefreshFonts) {
           els.btnRefreshFonts.disabled = false;
-          els.btnRefreshFonts.textContent = '↻ 刷新字库';
+          setButtonIconAndLabel(els.btnRefreshFonts, 'ico-refresh', '刷新', false);
         }
       });
-  }
-
-  // 标签管理浮层
-  function openTagPopover(fontId, anchorBtn) {
-    var f = getFontById(fontId);
-    if (!f) return;
-    state.popoverFontId = fontId;
-    els.popoverTitle.textContent = '标签 · ' + f.familyName;
-    renderPopoverTags();
-
-    var panelRect = els.cepPanel.getBoundingClientRect();
-    var btnRect = anchorBtn.getBoundingClientRect();
-    var top = btnRect.bottom - panelRect.top + 4;
-    var left = Math.min(btnRect.right - panelRect.left - 224, panelRect.width - 234);
-    if (left < 10) left = 10;
-    if (top + 180 > panelRect.height) top = Math.max(10, btnRect.top - panelRect.top - 150);
-
-    els.tagPopover.style.top = top + 'px';
-    els.tagPopover.style.left = left + 'px';
-    els.tagPopover.classList.remove('hidden');
-  }
-
-  function renderPopoverTags() {
-    var fontId = state.popoverFontId;
-    if (!fontId) return;
-    var assigned = getFontTags(fontId);
-    els.popoverTagList.innerHTML = '';
-
-    for (var i = 0; i < state.customTags.length; i++) {
-      (function (tag) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        var has = assigned.indexOf(tag) !== -1;
-        btn.className = 'popover-tag-item' + (has ? ' is-checked' : '');
-        btn.textContent = (has ? '✓ ' : '') + tag;
-        btn.addEventListener('click', function () {
-          toggleFontTag(fontId, tag);
-        });
-        els.popoverTagList.appendChild(btn);
-      })(state.customTags[i]);
-    }
-  }
-
-  function toggleFontTag(fontId, tag) {
-    if (!state.fontTagMap[fontId]) state.fontTagMap[fontId] = [];
-    var arr = state.fontTagMap[fontId];
-    var idx = arr.indexOf(tag);
-    if (idx === -1) arr.push(tag);
-    else arr.splice(idx, 1);
-    saveState();
-    renderPopoverTags();
-    if (state.activeFilter === 'tag:' + tag) {
-      renderFontList(true);
-    } else {
-      updateSingleCard(fontId);
-    }
-  }
-
-  function createCustomTag(rawTag, bindToFontId) {
-    var t = (rawTag || '').trim();
-    if (!t) return;
-    if (t.charAt(0) !== '#') t = '#' + t;
-    if (state.customTags.indexOf(t) === -1) {
-      state.customTags.push(t);
-    }
-    if (bindToFontId) {
-      if (!state.fontTagMap[bindToFontId]) state.fontTagMap[bindToFontId] = [];
-      if (state.fontTagMap[bindToFontId].indexOf(t) === -1) {
-        state.fontTagMap[bindToFontId].push(t);
-      }
-    }
-    saveState();
-    renderTagPills();
-    if (bindToFontId) {
-      renderPopoverTags();
-      updateSingleCard(bindToFontId);
-    }
-    showToast('已创建标签 ' + t);
   }
 
   // 渲染右侧模拟 AE 2026 合成舞台
@@ -872,7 +892,7 @@
 
     els.fontList.classList.remove('layout-single', 'layout-grid');
     els.fontList.classList.add('layout-' + state.layout);
-    els.layoutIcon.textContent = state.layout === 'single' ? '☰' : '⊞';
+    setSvgUseHref(els.layoutIcon, state.layout === 'single' ? 'ico-list' : 'ico-grid');
     els.btnLayoutToggle.classList.toggle('is-active', state.layout === 'grid');
 
     els.sizeSlider.value = String(state.fontSize);
@@ -880,6 +900,7 @@
     els.btnSyncLayer.classList.toggle('is-active', state.syncLayerText);
     els.btnHoverPreview.classList.toggle('is-active', state.hoverPreview);
     els.btnHideMissing.classList.toggle('is-active', state.hideMissing);
+    scheduleOverflowCheck();
   }
 
   function setPreviewText(text, syncPhraseHighlight) {
@@ -895,8 +916,10 @@
   }
 
   function handleKeyboardNavigation(e) {
+    var target = e.target;
+    if (target && typeof target.closest === 'function' && target.closest('input, textarea, select, button, a')) return;
     var activeTag = document.activeElement ? document.activeElement.tagName : '';
-    if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+    if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || activeTag === 'BUTTON' || activeTag === 'A') return;
 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!state.filteredFonts.length) return;
@@ -941,6 +964,7 @@
           for (var k = 0; k < widthBtns.length; k++) {
             widthBtns[k].classList.toggle('is-active', widthBtns[k] === btn);
           }
+          setTimeout(scheduleOverflowCheck, 200);
         });
       })(widthBtns[i]);
     }
@@ -962,7 +986,7 @@
     if (els.btnLoadLocalFonts) {
       els.btnLoadLocalFonts.addEventListener('click', function () {
         els.btnLoadLocalFonts.disabled = true;
-        els.btnLoadLocalFonts.textContent = '⏳ 正在读取本机字体...';
+        setButtonIconAndLabel(els.btnLoadLocalFonts, 'ico-spinner', '正在读取本机字体...', true);
         Bridge.loadLocalSystemFonts()
           .then(function (localFonts) {
             var existingMap = {};
@@ -981,7 +1005,6 @@
               }
             }
             state.fonts = merged;
-            initInitialTags();
             renderFontList(false);
             showToast('成功载入 ' + localFonts.length + ' 组本机真实字体！');
           })
@@ -990,7 +1013,7 @@
           })
           .finally(function () {
             els.btnLoadLocalFonts.disabled = false;
-            els.btnLoadLocalFonts.textContent = '⚡ 读取本机真实字体';
+            setButtonIconAndLabel(els.btnLoadLocalFonts, 'ico-bolt', '读取本机真实字体', false);
           });
       });
     }
@@ -1058,6 +1081,7 @@
       for (var i = 0; i < lines.length; i++) {
         lines[i].style.fontSize = state.fontSize + 'px';
       }
+      scheduleOverflowCheck();
     });
     els.sizeSlider.addEventListener('change', saveState);
 
@@ -1090,13 +1114,6 @@
         return;
       }
 
-      if (pill.id === 'btn-add-tag-trigger') {
-        els.btnAddTagTrigger.classList.add('hidden');
-        els.newTagInput.classList.remove('hidden');
-        els.newTagInput.focus();
-        return;
-      }
-
       var filterVal = pill.getAttribute('data-filter');
       if (!filterVal) return;
       state.activeFilter = filterVal;
@@ -1108,35 +1125,9 @@
       renderFontList(false);
     });
 
-    // 新建标签内联框
-    els.newTagInput.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        createCustomTag(els.newTagInput.value, null);
-        els.newTagInput.value = '';
-        els.newTagInput.classList.add('hidden');
-        els.btnAddTagTrigger.classList.remove('hidden');
-      } else if (e.key === 'Escape') {
-        els.newTagInput.value = '';
-        els.newTagInput.classList.add('hidden');
-        els.btnAddTagTrigger.classList.remove('hidden');
-      }
-    });
-    els.newTagInput.addEventListener('blur', function () {
-      els.newTagInput.classList.add('hidden');
-      els.btnAddTagTrigger.classList.remove('hidden');
-    });
-
     // 底部复制 PS 与应用按钮
     els.btnCopyPs.addEventListener('click', function () {
-      var text = els.activePsName.textContent;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () {
-          showToast('已复制 PostScript 名: ' + text);
-        });
-      } else {
-        showToast('PostScript: ' + text);
-      }
+      copyPostScriptName(els.activePsName.textContent);
     });
 
     els.btnApplyFont.addEventListener('click', function () {
@@ -1169,31 +1160,8 @@
       });
     }
 
-    // 标签弹窗控制
-    els.btnClosePopover.addEventListener('click', function () {
-      els.tagPopover.classList.add('hidden');
-    });
-    els.btnPopoverAddTag.addEventListener('click', function () {
-      createCustomTag(els.popoverNewTag.value, state.popoverFontId);
-      els.popoverNewTag.value = '';
-    });
-    els.popoverNewTag.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        createCustomTag(els.popoverNewTag.value, state.popoverFontId);
-        els.popoverNewTag.value = '';
-      }
-    });
-
-    document.addEventListener('click', function (e) {
-      if (!els.tagPopover.classList.contains('hidden')) {
-        if (!els.tagPopover.contains(e.target) && !e.target.closest('.card-mini-btn')) {
-          els.tagPopover.classList.add('hidden');
-        }
-      }
-    });
-
     document.addEventListener('keydown', handleKeyboardNavigation);
+    global.addEventListener('resize', scheduleOverflowCheck);
 
     // 响应模拟 AE 舞台与真实 AE 轮询变化
     Bridge.on(function (event, data) {
@@ -1246,10 +1214,7 @@
     els.layoutIcon = document.getElementById('layout-icon');
 
     els.filterPillStrip = document.getElementById('filter-pill-strip');
-    els.tagPillsContainer = document.getElementById('tag-pills-container');
     els.btnHideMissing = document.getElementById('btn-hide-missing');
-    els.btnAddTagTrigger = document.getElementById('btn-add-tag-trigger');
-    els.newTagInput = document.getElementById('new-tag-input');
 
     els.viewport = document.getElementById('font-list-viewport');
     els.fontList = document.getElementById('font-list');
@@ -1260,17 +1225,22 @@
     els.btnCopyPs = document.getElementById('btn-copy-ps');
     els.btnApplyFont = document.getElementById('btn-apply-font');
 
-    els.tagPopover = document.getElementById('tag-popover');
-    els.popoverTitle = document.getElementById('popover-font-title');
-    els.btnClosePopover = document.getElementById('btn-close-popover');
-    els.popoverTagList = document.getElementById('popover-tag-list');
-    els.popoverNewTag = document.getElementById('popover-new-tag');
-    els.btnPopoverAddTag = document.getElementById('btn-popover-add-tag');
-
     els.mockLayerStack = document.getElementById('mock-layer-stack');
     els.mockLayerList = document.getElementById('mock-layer-list');
     els.stagePreviewBadge = document.getElementById('stage-preview-badge');
     els.toast = document.getElementById('toast');
+  }
+
+  function bindFontLoadingRefresh() {
+    if (!document.fonts || typeof document.fonts.addEventListener !== 'function') return;
+    document.fonts.addEventListener('loadingdone', function () {
+      clearTimeout(fontRefreshTimer);
+      fontRefreshTimer = setTimeout(function () {
+        GlyphChecker.clearCache();
+        renderFontList(true);
+        scheduleOverflowCheck();
+      }, 150);
+    });
   }
 
   function bootstrap() {
@@ -1284,8 +1254,8 @@
 
     if (Bridge.isCEP()) {
       applyThemeAndLayoutUI();
-      renderTagPills();
       bindEvents();
+      bindFontLoadingRefresh();
       loadHostFontsIntoPanel(false).then(function () {
         Bridge.startLayerPolling(1500);
       });
@@ -1293,7 +1263,6 @@
     }
 
     state.fonts = FontData.MOCK_FONTS.slice();
-    initInitialTags();
 
     var initialLayer = Bridge.getSelectedLayer();
     if (state.syncLayerText && initialLayer) {
@@ -1312,7 +1281,6 @@
     }
 
     applyThemeAndLayoutUI();
-    renderTagPills();
     renderFontList(false);
     renderMockStage(null);
     bindEvents();

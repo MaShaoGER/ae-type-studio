@@ -110,20 +110,43 @@ var AEFontHost = (function () {
     return out;
   }
 
+  function isCjkScriptValue(val) {
+    var num;
+    if (typeof val === "number") {
+      if (typeof CTScript !== "undefined") {
+        if (val === CTScript.CT_SIMPLIFIEDCHINESE_SCRIPT ||
+            val === CTScript.CT_TRADITIONALCHINESE_SCRIPT ||
+            val === CTScript.CT_JAPANESE_SCRIPT ||
+            val === CTScript.CT_KOREAN_SCRIPT ||
+            val === CTScript.CT_OLDHANGUL_SCRIPT) {
+          return true;
+        }
+      }
+      // AE 24+/26.0 CTScript numeric enum fallback (SC=12237, TC=12214, JP=12213, KR=12215, OldHangul=12284)
+      if (val === 12237 || val === 12214 || val === 12213 || val === 12215 || val === 12284) {
+        return true;
+      }
+      return false;
+    }
+    num = Number(val);
+    if (!isNaN(num) && (num === 12237 || num === 12214 || num === 12213 || num === 12215 || num === 12284)) {
+      return true;
+    }
+    return /CJK|Han|Hant|Hans|Chinese|Japanese|Korean|Kana|Hangul|CT_SIMPLIFIEDCHINESE|CT_TRADITIONALCHINESE|CT_CHINESE|CT_JAPANESE|CT_KOREAN/i.test(String(val));
+  }
+
   function detectCjkFont(fo, familyName, fullName, postScriptName) {
-    var scripts, joined, i, combo;
+    var scripts, i, combo;
     scripts = safeProp(fo, "writingScripts", null);
     if (scripts) {
       try {
-        if (scripts instanceof Array) {
-          joined = "";
+        if (scripts instanceof Array || typeof scripts.length === "number") {
           for (i = 0; i < scripts.length; i++) {
-            joined += " " + String(scripts[i]);
+            if (isCjkScriptValue(scripts[i])) {
+              return true;
+            }
           }
-        } else {
-          joined = String(scripts);
-        }
-        if (/CJK|Han|Hant|Hans|Chinese|Japanese|Korean|Kana|Hangul|CT_CHINESE|CT_JAPANESE|CT_KOREAN/i.test(joined)) {
+        } else if (isCjkScriptValue(scripts)) {
           return true;
         }
       } catch (e) {}
@@ -249,7 +272,7 @@ var AEFontHost = (function () {
 
           famName = String(safeProp(fo, "familyName", ""));
           psName = String(safeProp(fo, "postScriptName", ""));
-          styleName = String(safeProp(fo, "styleName", "Regular"));
+          styleName = String(safeProp(fo, "styleName", "Regular")) || "Regular";
           fullName = String(safeProp(fo, "fullName", famName));
           if (!famName && !psName) continue;
           if (!famName) famName = psName;
@@ -400,13 +423,29 @@ var AEFontHost = (function () {
   }
 
   function findAxisPropInAnimator(animProps, tag) {
-    var i, p, matchName;
+    var i, p, matchName, pName, lowerName;
+    var axisHints = {
+      wght: "weight",
+      wdth: "width",
+      slnt: "slant",
+      ital: "italic",
+      opsz: "optical"
+    };
+    var hint = axisHints[tag] || "";
     for (i = 1; i <= animProps.numProperties; i++) {
       p = animProps.property(i);
       if (!p) continue;
       matchName = String(safeProp(p, "matchName", ""));
-      if (matchName.indexOf(tag) !== -1 || String(p.name) === tag) {
+      pName = String(safeProp(p, "name", ""));
+      if (!pName) continue;
+      if (matchName.indexOf(tag) !== -1 || pName === tag) {
         return p;
+      }
+      if (hint && matchName.indexOf("ADBE Text VF Axis") === 0) {
+        lowerName = pName.toLowerCase();
+        if (lowerName.indexOf(hint) !== -1) {
+          return p;
+        }
       }
     }
     return null;

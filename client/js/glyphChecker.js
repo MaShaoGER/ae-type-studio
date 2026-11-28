@@ -137,6 +137,62 @@
     return missing;
   }
 
+  // 常见英文/PostScript 字族名到中文别称与拼音首字母映射（适配 AE 宿主仅返回英文 familyName 的场景）
+  var FAMILY_ALIAS_MAP = [
+    ['pingfang', '苹方 pf pfg'],
+    ['songti', '宋体 st'],
+    ['heiti', '黑体 ht'],
+    ['kaiti', '楷体 kt'],
+    ['yuanti', '圆体 yt'],
+    ['fangsong', '仿宋 fs'],
+    ['baoli', '报隶 bl'],
+    ['hannotate', '手札体 szt'],
+    ['hanzi', '翩翩体 ppt'],
+    ['lantinghei', '兰亭黑 lth'],
+    ['weibei', '魏碑 wb'],
+    ['xingkai', '行楷 xk'],
+    ['yuppy', '雅痞 yp'],
+    ['hiragino', '冬青黑体 dqht'],
+    ['source han sans', '思源黑体 syht sy'],
+    ['source han serif', '思源宋体 syst sy'],
+    ['noto sans cjk', '思源黑体 syht sy'],
+    ['noto serif cjk', '思源宋体 syst sy'],
+    ['microsoft yahei', '微软雅黑 wryh yh'],
+    ['microsoft jhenghei', '微软正黑 wrzh'],
+    ['simsun', '宋体 st'],
+    ['simhei', '黑体 ht'],
+    ['smiley sans', '得意黑 dyh'],
+    ['lxgw', '霞鹜 xw'],
+    ['yozai', '悠哉体 yzt yz'],
+    ['zcool', '站酷 zk'],
+    ['sarasa', '更纱黑体 gsht gs'],
+    ['alibaba', '阿里巴巴普惠体 albb pht']
+  ];
+
+  /**
+   * 提取驼峰或空格分词首字母（如 "PingFang SC" -> "pfsc", "Noto Sans" -> "ns"）
+   */
+  function extractCamelAndWordInitials(str) {
+    if (!str) return '';
+    var tokens = String(str).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s\-_]+/);
+    var initials = '';
+    for (var i = 0; i < tokens.length; i++) {
+      if (tokens[i]) initials += tokens[i].charAt(0).toLowerCase();
+    }
+    return initials;
+  }
+
+  function getFamilyAliasTokens(familyName) {
+    var lower = String(familyName || '').toLowerCase();
+    var extra = extractCamelAndWordInitials(familyName);
+    for (var i = 0; i < FAMILY_ALIAS_MAP.length; i++) {
+      if (lower.indexOf(FAMILY_ALIAS_MAP[i][0]) !== -1) {
+        extra += ' ' + FAMILY_ALIAS_MAP[i][1];
+      }
+    }
+    return extra;
+  }
+
   /**
    * 提取字符串中汉字对应的拼音首字母串
    */
@@ -155,7 +211,7 @@
   }
 
   /**
-   * 多维检索匹配：家族名、中文名、PS 名、标签、拼音首字母
+   * 多维检索匹配：家族名、中文名、PS 名、标签、拼音首字母、英文名驼峰缩写与中文别名
    */
   function matchesQuery(fontObj, query, userTags) {
     if (!query) return true;
@@ -183,6 +239,14 @@
     // 汉字转首字母动态匹配（适用于读取进来的本机中文字体）
     var dynamicInitials = extractPinyinInitials(fontObj.familyName + ' ' + (fontObj.displayNameCn || ''));
     if (dynamicInitials.indexOf(q) !== -1) return true;
+
+    // 英文家族名驼峰首字母与常见中文字体别名匹配（如 pf -> PingFang SC, st -> Songti SC）
+    var aliasTokens = fontObj._aliasTokens;
+    if (aliasTokens === undefined) {
+      aliasTokens = getFamilyAliasTokens(fontObj.familyName);
+      fontObj._aliasTokens = aliasTokens;
+    }
+    if (aliasTokens && aliasTokens.indexOf(q) !== -1) return true;
 
     return false;
   }
